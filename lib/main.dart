@@ -13,92 +13,27 @@ import 'package:flutter/services.dart';
 import 'l10n/app_localizations.dart';
 import 'utils/localization_helper.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
 // ================= Database Helper =================
-// ================= Database Helper =================
+
 class DatabaseHelper {
-  static Database? _db;
+  static String appLanguageCode = 'en';
+  static Database? _database;
+  static Map<int, dynamic> _jsonData = {}; // ✅ للويب فقط
 
-  // ✅ اللغة الحالية
-  static String appLanguageCode = 'en'; // الافتراضي
-  static bool get isArabic => appLanguageCode == 'ar';
-
-  // ✅ الأعمدة حسب اللغة
-  static String get nameCol => isArabic ? 'name' : 'name_en';
-  static String get symptomsCol => isArabic ? 'symptoms' : 'symptoms_en';
-  static String get causeCol => isArabic ? 'cause' : 'cause_en';
-  static String get preventiveCol =>
-      isArabic ? 'preventive_measures' : 'preventive_measures_en';
-  static String get chemicalCol =>
-      isArabic ? 'chemical_treatment' : 'chemical_treatment_en';
-  static String get alternativeCol =>
-      isArabic ? 'alternative_treatment' : 'alternative_treatment_en';
-
-  // ✅ قاعدة البيانات (للهاتف والويندوز)
+  // ✅ فتح القاعدة في الأنظمة غير الويب
   static Future<Database> getDatabase() async {
-    if (_db != null) return _db!;
-    if (kIsWeb) throw Exception("Web uses JSON, not SQLite");
+    if (kIsWeb) throw Exception("Web uses JSON, not SQLite.");
 
-    Directory documentsDirectory = await getApplicationDocumentsDirectory();
-    String path = p.join(documentsDirectory.path, "plantix_final.db");
-
-    // 📌 إذا ما كان الملف موجود انسخه من assets
-    bool exists = await File(path).exists();
-    if (!exists) {
-      print("📌 نسخ قاعدة البيانات من assets لأول مرة...");
-      ByteData data = await rootBundle.load("assets/plantix_final.db");
-      List<int> bytes =
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-
-      await File(path).writeAsBytes(bytes, flush: true);
-    }
-
-    _db = await openDatabase(path, readOnly: true);
-    return _db!;
+    if (_database != null) return _database!;
+    final dbPath = await databaseFactoryFfi.getDatabasesPath();
+    final path = p.join(dbPath, 'plantix_final.db');
+    _database = await databaseFactoryFfi.openDatabase(path);
+    return _database!;
   }
 
-  // ✅ قراءة المحاصيل
-  static Future<List<Map<String, dynamic>>> getCrops() async {
-    if (kIsWeb) throw Exception("Use JSON on Web");
-    final db = await getDatabase();
-    return await db.query(
-      'crops',
-      columns: ['id', nameCol + ' as name', 'name_en'],
-    );
-  }
-
-  // ✅ قراءة المراحل
-  static Future<List<Map<String, dynamic>>> getStagesByCrop(int cropId) async {
-    final db = await getDatabase();
-    return await db.query(
-      'stages',
-      columns: ['id', nameCol + ' as name'],
-      where: 'crop_id = ?',
-      whereArgs: [cropId],
-    );
-  }
-
-  // ✅ قراءة الأمراض
-  static Future<List<Map<String, dynamic>>> getDiseasesByCropAndStage(
-      int cropId, int stageId) async {
-    final db = await getDatabase();
-    return await db.rawQuery('''
-      SELECT d.id,
-             d.$nameCol AS name,
-             d.default_image,
-             d.$symptomsCol AS symptoms,
-             d.$causeCol AS cause,
-             d.$preventiveCol AS preventive_measures,
-             d.$chemicalCol AS chemical_treatment,
-             d.$alternativeCol AS alternative_treatment
-      FROM diseases d
-      JOIN disease_crop_stage ds ON ds.disease_id = d.id
-      WHERE ds.stage_id = ? AND ds.crop_id = ?
-    ''', [stageId, cropId]);
-  }
-
-  // ================= Web JSON =================
-  static Map<int, dynamic> _jsonData = {};
-
+  // ✅ تحميل بيانات JSON على الويب
   static Future<void> loadJson(String assetPath) async {
     if (!kIsWeb) return;
     final data = await rootBundle.loadString(assetPath);
@@ -107,18 +42,44 @@ class DatabaseHelper {
     for (var crop in list) {
       _jsonData[crop['id']] = crop;
     }
+    print("✅ JSON Loaded with ${_jsonData.length} crops");
   }
 
-  // ✅ المحاصيل من JSON
+  // ✅ جلب المحاصيل (يدعم كل الأنظمة)
+  static Future<List<Map<String, dynamic>>> getCrops() async {
+    if (kIsWeb) return getCropsFromJson();
+    final db = await getDatabase();
+    return await db.query('crops');
+  }
+
+  // ✅ المراحل حسب المحصول (يدعم كل الأنظمة)
+  static Future<List<Map<String, dynamic>>> getStagesByCrop(int cropId) async {
+    if (kIsWeb) return getStagesByCropFromJson(cropId);
+    final db = await getDatabase();
+    return await db.query('stages', where: 'crop_id = ?', whereArgs: [cropId]);
+  }
+
+  // ✅ الأمراض حسب المرحلة والمحصول (يدعم كل الأنظمة)
+  static Future<List<Map<String, dynamic>>> getDiseasesByCropAndStage(
+      int cropId, int stageId) async {
+    if (kIsWeb) return getDiseasesByCropAndStageFromJson(cropId, stageId);
+    final db = await getDatabase();
+    return await db.query(
+      'diseases',
+      where: 'crop_id = ? AND stage_id = ?',
+      whereArgs: [cropId, stageId],
+    );
+  }
+
+  // 🌐================== JSON للويب ==================
   static Future<List<Map<String, dynamic>>> getCropsFromJson() async {
     return _jsonData.values.map((c) => {
           'id': c['id'],
-          'name': isArabic ? c['name'] : c['name_en'],
+          'name': appLanguageCode == 'ar' ? c['name'] : c['name_en'],
           'name_en': c['name_en'],
         }).toList();
   }
 
-  // ✅ المراحل من JSON
   static Future<List<Map<String, dynamic>>> getStagesByCropFromJson(
       int cropId) async {
     final crop = _jsonData[cropId];
@@ -126,14 +87,13 @@ class DatabaseHelper {
     final stages = crop['stages'] as List<dynamic>;
     return stages.map((s) => {
           'id': s['id'],
-          'name': isArabic ? s['name'] : s['name_en'],
+          'name': appLanguageCode == 'ar' ? s['name'] : s['name_en'],
           'diseases': s['diseases'],
         }).toList();
   }
 
-  // ✅ الأمراض من JSON
-  static Future<List<Map<String, dynamic>>> getDiseasesByCropAndStageFromJson(
-      int cropId, int stageId) async {
+  static Future<List<Map<String, dynamic>>>
+      getDiseasesByCropAndStageFromJson(int cropId, int stageId) async {
     final stages = await getStagesByCropFromJson(cropId);
     final stage =
         stages.firstWhere((s) => s['id'] == stageId, orElse: () => {});
@@ -141,17 +101,18 @@ class DatabaseHelper {
     final diseases = stage['diseases'] as List<dynamic>;
     return diseases.map((d) => {
           'id': d['id'],
-          'name': isArabic ? d['name'] : d['name_en'],
+          'name': appLanguageCode == 'ar' ? d['name'] : d['name_en'],
           'default_image': d['default_image'],
-          'symptoms': isArabic ? d['symptoms'] : d['symptoms_en'],
-          'cause': isArabic ? d['cause'] : d['cause_en'],
-          'preventive_measures': (isArabic
+          'symptoms': appLanguageCode == 'ar' ? d['symptoms'] : d['symptoms_en'],
+          'cause': appLanguageCode == 'ar' ? d['cause'] : d['cause_en'],
+          'preventive_measures': (appLanguageCode == 'ar'
                   ? d['preventive_measures']
                   : d['preventive_measures_en'])
               .join(", "),
-          'chemical_treatment':
-              isArabic ? d['chemical_treatment'] : d['chemical_treatment_en'],
-          'alternative_treatment': isArabic
+          'chemical_treatment': appLanguageCode == 'ar'
+              ? d['chemical_treatment']
+              : d['chemical_treatment_en'],
+          'alternative_treatment': appLanguageCode == 'ar'
               ? d['alternative_treatment']
               : d['alternative_treatment_en'],
         }).toList();
@@ -159,11 +120,17 @@ class DatabaseHelper {
 }
 
 // ================== Main App ==================
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
   if (kIsWeb) {
     await DatabaseHelper.loadJson("assets/plant_relational.json");
+  } else if (Platform.isWindows || Platform.isLinux) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
   }
+
   runApp(MyApp());
 }
 
@@ -174,13 +141,13 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   Locale _locale = const Locale('en');
-  void _setLocale(Locale locale) {
-  setState(() {
-    _locale = locale;
-    DatabaseHelper.appLanguageCode = locale.languageCode; // هنا التحديث
-  });
-}
 
+  void _setLocale(Locale locale) {
+    setState(() {
+      _locale = locale;
+      DatabaseHelper.appLanguageCode = locale.languageCode;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -200,8 +167,8 @@ class _MyAppState extends State<MyApp> {
     );
   }
 }
+// شاشة البداية (Splash) = القائمة الرئيسية
 
-// ================== Splash Screen ==================
 class SplashScreen extends StatefulWidget {
   final Function(Locale) onLocaleChange;
   const SplashScreen({required this.onLocaleChange, Key? key}) : super(key: key);
@@ -223,7 +190,7 @@ class _SplashScreenState extends State<SplashScreen>
   void initState() {
     super.initState();
 
-    // ✅ Logo Animation
+    // 🎬 شعار التطبيق
     _logoController =
         AnimationController(vsync: this, duration: const Duration(seconds: 2));
     _fadeAnimation =
@@ -233,7 +200,7 @@ class _SplashScreenState extends State<SplashScreen>
     );
     _logoController.forward();
 
-    // ✅ Buttons Animation
+    // 🪄 حركة الأزرار
     _buttonsController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
@@ -261,27 +228,32 @@ class _SplashScreenState extends State<SplashScreen>
     super.dispose();
   }
 
-  Widget _buildAnimatedButton(
-      {required String text,
-      required IconData icon,
-      required VoidCallback onPressed,
-      required Animation<Offset> animation}) {
+  Widget _buildAnimatedButton({
+    required String text,
+    required IconData icon,
+    required VoidCallback onPressed,
+    required Animation<Offset> animation,
+  }) {
     return SlideTransition(
       position: animation,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: ElevatedButton.icon(
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.green[200], // ✅ لون موحّد
+            backgroundColor: Colors.green[200],
             foregroundColor: Colors.black87,
             minimumSize: const Size(double.infinity, 55),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
             elevation: 2,
           ),
           onPressed: onPressed,
-          icon: Icon(icon, size: 20),
-          label: Text(text, style: const TextStyle(fontSize: 17)),
+          icon: Icon(icon, size: 22),
+          label: Text(
+            text,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
+          ),
         ),
       ),
     );
@@ -296,7 +268,7 @@ class _SplashScreenState extends State<SplashScreen>
         width: double.infinity,
         decoration: const BoxDecoration(
           gradient: LinearGradient(
-            colors: [Color(0xFFE8F5E9), Color(0xFFFFFFFF)], // 🌿 خلفية مريحة
+            colors: [Color(0xFFE8F5E9), Color(0xFFFFFFFF)],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
@@ -311,18 +283,19 @@ class _SplashScreenState extends State<SplashScreen>
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    // ✅ Logo
+                    // 🌿 شعار التطبيق
                     CircleAvatar(
                       radius: 70,
                       backgroundColor: Colors.white,
                       child: Padding(
                         padding: const EdgeInsets.all(8),
-                        child: Image.asset("assets/logo.png", fit: BoxFit.contain),
+                        child:
+                            Image.asset("assets/logo.png", fit: BoxFit.contain),
                       ),
                     ),
                     const SizedBox(height: 30),
 
-                    // ✅ Welcome text
+                    // 👋 نص الترحيب
                     Text(
                       t.welcomeText,
                       textAlign: TextAlign.center,
@@ -335,7 +308,7 @@ class _SplashScreenState extends State<SplashScreen>
                     ),
                     const SizedBox(height: 35),
 
-                    // ✅ Buttons with slide animation
+                    // 🌱 التشخيص
                     _buildAnimatedButton(
                       text: t.diagnosePlant,
                       icon: Icons.search,
@@ -345,36 +318,48 @@ class _SplashScreenState extends State<SplashScreen>
                       },
                       animation: _slideAnimations[0],
                     ),
+
+                    // 🐛 الآفات والأمراض
                     _buildAnimatedButton(
-                      text: t.contactExperts,
-                      icon: Icons.person,
+                      text: t.pestsDiseases,
+                      icon: Icons.bug_report,
                       onPressed: () {
-                        Navigator.push(context,
-                            MaterialPageRoute(builder: (_) => ExpertsPage()));
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const PestsDiseasesPage()),
+                        );
                       },
                       animation: _slideAnimations[1],
                     ),
-                    _buildAnimatedButton(
-                      text: t.pestsDiseases, // ✅ مترجم بدل النص الثابت
-                      icon: Icons.bug_report,
-                      onPressed: () {
-                      Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const PestsDiseasesPage()),
-                        );
-                        },
-                      animation: _slideAnimations[2],
-                    ),
 
+                    // 📘 التوعية
                     _buildAnimatedButton(
                       text: t.awarenessGuide,
                       icon: Icons.menu_book,
                       onPressed: () {
-                        Navigator.push(context,
-                            MaterialPageRoute(builder: (_) => AwarenessPage()));
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => AwarenessPage()),
+                        );
+                      },
+                      animation: _slideAnimations[2],
+                    ),
+
+                    // 👨‍🌾 الخبراء
+                    _buildAnimatedButton(
+                      text: t.contactExperts,
+                      icon: Icons.person,
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => ExpertsPage()),
+                        );
                       },
                       animation: _slideAnimations[3],
                     ),
+
+                    // 🌍 تغيير اللغة
                     _buildAnimatedButton(
                       text: t.changeLanguage,
                       icon: Icons.language,
@@ -615,8 +600,12 @@ class ExpertsPage extends StatelessWidget {
   }
 }
 // ================== Pests & Diseases Page ==================
+
+
+
 class PestsDiseasesPage extends StatefulWidget {
   const PestsDiseasesPage({Key? key}) : super(key: key);
+
   @override
   State<PestsDiseasesPage> createState() => _PestsDiseasesPageState();
 }
@@ -637,7 +626,6 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
     final data = kIsWeb
         ? await DatabaseHelper.getCropsFromJson()
         : await DatabaseHelper.getCrops();
-    print("📌 Crops Loaded: $data"); // ← تحقق
     setState(() => crops = data);
   }
 
@@ -649,19 +637,28 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
       stages = data;
       stageDiseases.clear();
     });
+
     for (var stage in data) {
       final diseases = kIsWeb
           ? await DatabaseHelper.getDiseasesByCropAndStageFromJson(
               cropId, stage['id'])
-          : await DatabaseHelper.getDiseasesByCropAndStage(
-              cropId, stage['id']);
+          : await DatabaseHelper.getDiseasesByCropAndStage(cropId, stage['id']);
       setState(() => stageDiseases[stage['id']] = diseases);
     }
   }
 
+  void _openDiseaseDetails(Map<String, dynamic> disease) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DiseaseDetailsPage(disease: disease),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final t = AppLocalizations.of(context)!; // ✅ الترجمة
+    final t = AppLocalizations.of(context)!;
 
     return Scaffold(
       appBar: AppBar(title: Text(t.pestsDiseases)),
@@ -670,21 +667,19 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 🔽 القائمة المنسدلة للمحاصيل
             DropdownButtonFormField<int>(
               decoration: InputDecoration(
                 labelText: t.selectCrop,
                 border: const OutlineInputBorder(),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               ),
               value: selectedCropId,
               items: crops.map((crop) {
-                final imageName = crop['name_en']?.toString().toLowerCase() ?? '';
-                // ✅ عرض اسم المحصول حسب اللغة
-                final cropName = Localizations.localeOf(context).languageCode == 'ar'
-                    ? crop['name']
-                    : crop['name_en'] ?? crop['name'];
+                final cropName =
+                    Localizations.localeOf(context).languageCode == 'ar'
+                        ? crop['name']
+                        : crop['name_en'];
+                final imageName =
+                    crop['name_en']?.toString().toLowerCase() ?? '';
 
                 return DropdownMenuItem<int>(
                   value: crop['id'],
@@ -692,8 +687,8 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
                     children: [
                       Image.asset(
                         'assets/plantix_icons/$imageName.jpg',
-                        width: 32,
-                        height: 32,
+                        width: 40,
+                        height: 40,
                         errorBuilder: (_, __, ___) =>
                             const Icon(Icons.image_not_supported, size: 24),
                       ),
@@ -704,56 +699,95 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
                 );
               }).toList(),
               onChanged: (value) {
-                if (value != null) {
-                  setState(() => selectedCropId = value);
-                  _loadStages(value);
-                }
+                setState(() {
+                  selectedCropId = value;
+                  if (value != null) _loadStages(value);
+                });
               },
             ),
             const SizedBox(height: 20),
 
-            // 📌 عرض المراحل والأمراض
             Expanded(
               child: selectedCropId == null
-                  ? Center(child: Text(t.noCropSelected))
-                  : ListView(
-                      children: stages.map((stage) {
+                  ? Center(child: Text(t.selectCropFirst))
+                  : ListView.builder(
+                      itemCount: stages.length,
+                      itemBuilder: (context, i) {
+                        final stage = stages[i];
                         final diseases = stageDiseases[stage['id']] ?? [];
-                        return ExpansionTile(
-                          title: Text("${t.stage}: ${stage['name']}"),
-                          children: diseases.isEmpty
-                              ? [ListTile(title: Text(t.noDiseases))]
-                              : diseases.map((disease) {
-                                  return Card(
-                                    margin: const EdgeInsets.all(8),
-                                    child: ListTile(
-                                      leading: disease['default_image'] != null
-                                          ? Image.asset(
-                                              "assets/disease_images/${disease['default_image']}",
-                                              width: 50,
-                                              height: 50,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) =>
-                                                  const Icon(Icons.bug_report),
-                                            )
-                                          : const Icon(Icons.bug_report),
-                                      title: Text(disease['name'] ?? ""),
-                                      onTap: () {
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) => DiseaseDetailsPage(
-                                              disease: disease,
-                                              details: disease,
-                                            ),
-                                          ),
-                                        );
-                                      },
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Divider(thickness: 1, color: Colors.grey),
+                            Text(
+                              stage['name'],
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 18),
+                            ),
+                            const SizedBox(height: 10),
+                            diseases.isEmpty
+                                ? Padding(
+                                    padding: const EdgeInsets.all(8.0),
+                                    child: Text(
+                                      t.noDiseasesFound,
+                                      style:
+                                          const TextStyle(color: Colors.grey),
                                     ),
-                                  );
-                                }).toList(),
+                                  )
+                                : GridView.builder(
+  shrinkWrap: true,
+  physics: const NeverScrollableScrollPhysics(),
+  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: 5,
+    mainAxisSpacing: 20,
+    crossAxisSpacing: 25,
+    childAspectRatio: 2,
+  ),
+  itemCount: diseases.length,
+  itemBuilder: (context, j) {
+    final disease = diseases[j];
+    return GestureDetector(
+      onTap: () => _openDiseaseDetails(disease),
+      child: Card(
+        elevation: 3,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/disease_images/${disease['default_image']}',
+                width: 80,
+                height: 80,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.bug_report, size: 40),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                disease['name'] ?? '',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w500, fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  },
+),
+
+                          ],
                         );
-                      }).toList(),
+                      },
                     ),
             ),
           ],
@@ -763,43 +797,20 @@ class _PestsDiseasesPageState extends State<PestsDiseasesPage> {
   }
 }
 
-// ================== Disease Details ==================
+// ============= صفحة تفاصيل الأمراض =============
+
+
 class DiseaseDetailsPage extends StatelessWidget {
   final Map<String, dynamic> disease;
-  final Map<String, dynamic> details;
 
-  const DiseaseDetailsPage({
-    Key? key,
-    required this.disease,
-    required this.details,
-  }) : super(key: key);
-
-  Widget _buildDetailSection(String title, String? content) {
-    if (content == null || content.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 4),
-          Text(content, style: const TextStyle(fontSize: 14)),
-        ],
-      ),
-    );
-  }
+  const DiseaseDetailsPage({Key? key, required this.disease}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context)!;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(disease['name'] ?? t.diseaseDetails),
-      ),
+      appBar: AppBar(title: Text(disease['name'] ?? 'Disease')),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -808,31 +819,48 @@ class DiseaseDetailsPage extends StatelessWidget {
             if (disease['default_image'] != null)
               Center(
                 child: Image.asset(
-                  "assets/disease_images/${disease['default_image']}",
-                  height: 200,
-                  fit: BoxFit.cover,
+                  'assets/disease_images/${disease['default_image']}',
+                  height: 250,
+                  fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) =>
-                      const Icon(Icons.broken_image, size: 100),
+                      const Icon(Icons.image_not_supported, size: 80),
                 ),
               ),
-            const SizedBox(height: 16),
-            _buildDetailSection(t.symptoms, disease['symptoms']),
-            _buildDetailSection(t.cause, disease['cause']),
-            _buildDetailSection(
-                t.preventiveMeasures, disease['preventive_measures']),
-            _buildDetailSection(
-                t.chemicalTreatment, disease['chemical_treatment']),
-            _buildDetailSection(
+            const SizedBox(height: 20),
+            _buildSection(t.cause, disease['cause']),
+            _buildSection(t.symptoms, disease['symptoms']),
+            _buildSection(t.preventiveMeasures, disease['preventive_measures']),
+            _buildSection(t.chemicalTreatment, disease['chemical_treatment']),
+            _buildSection(
                 t.alternativeTreatment, disease['alternative_treatment']),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildSection(String title, String? content) {
+    if (content == null || content.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title,
+              style:
+                  const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Text(content, style: const TextStyle(fontSize: 16)),
+        ],
+      ),
+    );
+  }
 }
 
-// ================== Awareness Page ==================
+// ============= صفحة التوعية =============
 class AwarenessPage extends StatelessWidget {
+  const AwarenessPage({Key? key}) : super(key: key);
+
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context)!;
@@ -842,3 +870,4 @@ class AwarenessPage extends StatelessWidget {
     );
   }
 }
+
